@@ -1,0 +1,18 @@
+name: Android analysis toolchain
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install APKTool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool
+          apktool --version
+      - name: Check Java and Android tools
+        run: |
+          java -version
+          adb version
