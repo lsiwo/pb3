@@ -1,0 +1,42 @@
+name: APK compatibility analysis
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download verified input
+        run: |
+          gh release download input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'Payback3-Coastline-3.0.4-RU-local-test02.apk' --output input.apk
+          echo 'e1c94a32e4bfd6e95f4db5c11e3f8d4efc82be787aeb79b3d0a3b554adbd3f6b  input.apk' | sha256sum -c -
+          unzip -tq input.apk
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool aapt binutils
+      - name: Inspect Android compatibility
+        run: |
+          mkdir -p report
+          aapt dump badging input.apk > report/badging.txt
+          aapt dump permissions input.apk > report/permissions.txt
+          unzip -Z1 input.apk > report/entries.txt
+          apktool d -f input.apk -o decoded
+          python3 - <<'PY'
+          import pathlib, subprocess
+          with open('report/native-elf.txt','w') as out:
+              for p in pathlib.Path('decoded/lib').rglob('*.so'):
+                  out.write(str(p)+'\n')
+                  subprocess.run(['readelf','-h','-l','-d',str(p)],stdout=out,stderr=out,check=False)
+          PY
+      - name: Upload diagnostic reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compatibility-report
+          path: report/
+          if-no-files-found: warn
+          retention-days: 3
