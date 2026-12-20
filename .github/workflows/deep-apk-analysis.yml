@@ -1,0 +1,79 @@
+name: Deep APK reverse-engineering report
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and verify original APK
+        run: |
+          gh release download input-v1 --repo "$GITHUB_REPOSITORY" --pattern 'Payback3-Coastline-3.0.4-RU-local-test02.apk' --output input.apk
+          echo 'e1c94a32e4bfd6e95f4db5c11e3f8d4efc82be787aeb79b3d0a3b554adbd3f6b  input.apk' | sha256sum -c -
+          unzip -tq input.apk
+
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool aapt binutils ripgrep
+          curl --fail --location --retry 3 https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip -o "$RUNNER_TEMP/jadx.zip"
+          unzip -q "$RUNNER_TEMP/jadx.zip" -d "$RUNNER_TEMP/jadx"
+          "$RUNNER_TEMP/jadx/bin/jadx" --version
+          apktool --version
+          aapt version
+
+      - name: Decode APK and decompile DEX
+        run: |
+          mkdir -p report decoded java
+          aapt dump badging input.apk > report/badging.txt
+          aapt dump permissions input.apk > report/permissions.txt
+          aapt dump xmltree input.apk AndroidManifest.xml > report/manifest-tree.txt
+          unzip -Z1 input.apk > report/archive-entries.txt
+          apktool d -f input.apk -o decoded
+          "$RUNNER_TEMP/jadx/bin/jadx" --no-res -d java input.apk > report/jadx.stdout.txt 2> report/jadx.stderr.txt || true
+          cp decoded/AndroidManifest.xml report/AndroidManifest.decoded.xml
+          find decoded/res -type f \( -name '*.xml' -o -name '*.json' \) -print0 | xargs -0 -r grep -IlE 'billing|license|integrity|play.?store|applovin|unity|crash|offline|network|http' > report/relevant-resources.txt || true
+
+      - name: Build focused dependency and crash-path index
+        run: |
+          {
+            echo '## Java/Kotlin decompilation matches'
+            rg -n -i -m 8 'BillingClient|LicenseChecker|CHECK_LICENSE|IntegrityManager|PlayStore|UnityPlayerActivity|UnityPlayer|ApplicationExitInfo|UncaughtExceptionHandler|Crashlytics|AppLovin|MaxSdk|OkHttpClient|Cronet|HttpURLConnection|WebView|ConnectivityManager|INTERNET|https?://' java decoded 2>/dev/null || true
+          } > report/code-index.txt
+          {
+            echo '## Native library inventory'
+            find decoded/lib -type f -name '*.so' -print 2>/dev/null | sort
+            echo
+            echo '## Native dependencies'
+            find decoded/lib -type f -name '*.so' -print0 2>/dev/null | while IFS= read -r -d '' so; do
+              echo "### $so"
+              readelf -d "$so" 2>/dev/null | grep -E 'NEEDED|SONAME' || true
+            done
+          } > report/native-dependencies.txt
+          {
+            echo '## Large Unity content inventory'
+            find decoded/assets -type f -printf '%s %p\n' 2>/dev/null | sort -nr | head -200
+          } > report/unity-content-top200.txt
+          {
+            echo '## Package facts'
+            grep -E 'package:|sdkVersion:|targetSdkVersion:|native-code:|launchable-activity:' report/badging.txt || true
+            echo
+            echo '## Potential online and licensing dependencies'
+            grep -E 'com.android.vending|INTERNET|BILLING|CHECK_LICENSE|AD_ID|AD_SERVICES|applovin|cronet|play-services' report/permissions.txt report/archive-entries.txt | head -300 || true
+          } > report/summary.txt
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pb3-deep-apk-analysis
+          path: report/
+          if-no-files-found: warn
+          retention-days: 7
