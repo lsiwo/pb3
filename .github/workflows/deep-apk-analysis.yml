@@ -68,6 +68,43 @@ jobs:
             grep -E 'com.android.vending|INTERNET|BILLING|CHECK_LICENSE|AD_ID|AD_SERVICES|applovin|cronet|play-services' report/permissions.txt report/archive-entries.txt | head -300 || true
           } > report/summary.txt
 
+      - name: Export targeted startup and native evidence
+        run: |
+          mkdir -p report/startup report/native
+          for f in \
+            java/sources/re/coast/Bridge.java \
+            java/sources/re/coast/Launch.java \
+            java/sources/net/apex_designs/pb3/PaybackActivity.java \
+            java/sources/com/pairip/application/Application.java \
+            java/sources/com/pairip/licensecheck/LicenseClient.java \
+            decoded/assets/coast/notes.txt; do
+            if [ -f "$f" ]; then
+              cp --parents "$f" report/startup/
+            fi
+          done
+          find decoded/smali* -type f \( -path '*/re/coast/Bridge*.smali' -o -path '*/re/coast/Launch.smali' -o -path '*/com/pairip/licensecheck/*.smali' \) -print0 2>/dev/null | while IFS= read -r -d '' f; do
+            cp --parents "$f" report/startup/
+          done
+          for so in decoded/lib/arm64-v8a/*.so; do
+            [ -f "$so" ] || continue
+            base=$(basename "$so")
+            {
+              echo "## $base"
+              readelf -h "$so" 2>&1 || true
+              readelf -n "$so" 2>&1 || true
+              echo '### Interesting printable strings'
+              strings -a "$so" | grep -Ei -m 300 'vulkan|renderer|graphics|unity|crash|assert|license|billing|integrity|network|http|failed|error|memory|allocator' || true
+            } > "report/native/$base.txt"
+          done
+          {
+            echo '## Android manifest feature and startup declarations'
+            grep -nE '<uses-feature|<uses-permission|<application|<activity|<service|<receiver|<provider|<meta-data' report/AndroidManifest.decoded.xml || true
+          } > report/startup/manifest-startup-index.txt
+          {
+            echo '## Unity / Android startup indicators'
+            grep -Ei 'UnityPlayer|UnityMain|JNI_OnLoad|Vulkan|vkCreate|ASTC|BuildId|Unity version|globalgamemanagers|data.unity3d' report/archive-entries.txt report/native-dependencies.txt report/code-index.txt | head -1000 || true
+          } > report/startup/unity-startup-index.txt
+
       - name: Upload diagnostic report
         if: always()
         uses: actions/upload-artifact@v4
